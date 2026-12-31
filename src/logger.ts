@@ -79,6 +79,29 @@ export interface LogEntry {
 // LOGGER CLASS
 // ============================================================
 
+function safeStringify(value: unknown, fallback?: () => string): string {
+  // Track only the active path: two siblings can share a child without a cycle.
+  const path: object[] = [];
+  const ancestors = new WeakSet<object>();
+  try {
+    return JSON.stringify(value, function (this: object, _key, item) {
+      if (typeof item === 'bigint') return `${item}n`;
+      if (item === null || typeof item !== 'object') return item;
+
+      while (path.length && path[path.length - 1] !== this) {
+        ancestors.delete(path.pop()!);
+      }
+      if (ancestors.has(item)) return '[Circular]';
+      path.push(item);
+      ancestors.add(item);
+      return item;
+    });
+  } catch {
+    // A payload can also throw from a getter or toJSON.
+    return fallback ? fallback() : '"[Unserializable]"';
+  }
+}
+
 export class Logger {
   private options: Required<LoggingOptions>;
   private maxSizeBytes: number;
@@ -215,8 +238,8 @@ export class Logger {
       if (timestamp) obj.timestamp = timestamp;
       if (entry.event) obj.event = entry.event;
       if (entry.payload !== undefined) obj.payload = entry.payload;
-      if (entry.error) obj.error = String(entry.error);
-      return JSON.stringify(obj);
+      if (entry.error !== undefined) obj.error = String(entry.error);
+      return safeStringify(obj, () => JSON.stringify({ ...obj, payload: '[Unserializable]' }));
     }
 
     // Text format
@@ -226,10 +249,10 @@ export class Logger {
     if (entry.event) parts.push(`[${entry.event}]`);
     parts.push(entry.message);
     if (entry.payload !== undefined) {
-      parts.push(`| Payload: ${JSON.stringify(entry.payload)}`);
+      parts.push(`| Payload: ${safeStringify(entry.payload)}`);
     }
-    if (entry.error) {
-      parts.push(`| Error: ${entry.error}`);
+    if (entry.error !== undefined) {
+      parts.push(`| Error: ${String(entry.error)}`);
     }
 
     return parts.join(' ');

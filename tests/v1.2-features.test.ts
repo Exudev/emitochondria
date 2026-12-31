@@ -199,6 +199,55 @@ describe('v1.2 features', () => {
       });
     });
 
+    describe.each(['text', 'json'] as const)('%s output', (format) => {
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      it('keeps delivering events with cycles, shared objects and bigints', async () => {
+        const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+        const em = createEmitochondria<{ data: unknown }>({
+          logging: { logEvents: true, format },
+        });
+        const handler = vi.fn();
+        em.on('data', handler);
+        const child = { n: 1 };
+        const graph: Record<string, unknown> = { left: child, right: child };
+        graph.self = graph;
+
+        em.emit('data', graph);
+        await em.emitAsync('data', { count: 100n });
+
+        em.emit('data', { toJSON() { throw new Error('not serializable'); } });
+
+        expect(handler).toHaveBeenCalledTimes(3);
+        expect(handler.mock.calls[0]![0]).toBe(graph);
+        expect(graph.self).toBe(graph);
+        const payloads = log.mock.calls.map(([line]) =>
+          format === 'json' ? JSON.parse(line).payload : JSON.parse(line.split('| Payload: ')[1])
+        );
+        expect(payloads).toEqual([
+          { left: child, right: child, self: '[Circular]' },
+          { count: '100n' },
+          '[Unserializable]',
+        ]);
+      });
+
+      it.each([0, '', false, null])('logs a thrown %j', (value) => {
+        const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const em = createEmitochondria<TestEvents>({ logging: { format } });
+        em.on('void:event', () => { throw value; });
+        em.emit('void:event');
+
+        const line = log.mock.calls[0]![0];
+        if (format === 'json') {
+          expect(JSON.parse(line).error).toBe(String(value));
+        } else {
+          expect(line.endsWith(`| Error: ${String(value)}`)).toBe(true);
+        }
+      });
+    });
+
     it('should accept maxSize configuration', () => {
       const em = createEmitochondria<TestEvents>({
         logging: {
